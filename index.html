@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="manifest" href="./manifest.json">
+    <link rel="manifest" href="/mytasks/manifest.json">
     <meta name="theme-color" content="#060b1a">
     <meta name="description"
           content="Central local para acesso e gerenciamento de uma agenda de tarefas diretamente no navegador."> 
@@ -898,8 +898,8 @@
 <script>
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("/sw.js", {
-      scope: "/"
+    navigator.serviceWorker.register("/mytasks/sw.js", {
+      scope: "/mytasks/"
     })
     .then(() => {
       console.log("Service Worker registrado com sucesso!");
