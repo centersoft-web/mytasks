@@ -1,7 +1,7 @@
 {
   "id": "/mytask/",
-  "name": "Agenda de Tarefas by Center Soft Inc.®",
-  "short_name": "Agenda de Tarefas",
+  "name": "MyTask - Agenda de Tarefas by CenterSoft",
+  "short_name": "MyTAsk - Agenda de Tarefas",
   "description": "Central local para acesso e gerenciamento de uma agenda de tarefas diretamente no navegador.",
   "lang": "pt-BR",
   "start_url": "/mytasks/",
