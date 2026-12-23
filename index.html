@@ -7,7 +7,7 @@
     <meta name="theme-color" content="#060b1a">
     <meta name="description"
           content="Central local para acesso e gerenciamento de uma agenda de tarefas diretamente no navegador."> 
-    <title>Cento de Tarefas by CenterSSoft</title>    
+    <title>Centro de Tarefas by CenterSSoft</title>    
     <link rel="icon" href="icon.ico" type="image/x-icon">
     <link rel="shortcut icon" href="icon.ico" type="image/x-icon">
     <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@400;700&family=Montserrat:wght@300;400;600&display=swap" rel="stylesheet">
@@ -204,6 +204,17 @@
 <script>
     let SENHA_MESTRE = localStorage.getItem('senhaMaster') !== null ? localStorage.getItem('senhaMaster') : "";
 
+    // Senha vazia continua permitindo acesso direto, inclusive apos logout.
+    function _aplicarBloqueio() {
+        const bloqueado = SENHA_MESTRE !== '';
+        document.getElementById('sidebar').classList.toggle('locked', bloqueado);
+        const overlay = document.getElementById('login-overlay');
+        overlay.style.display = bloqueado ? 'flex' : 'none';
+        overlay.style.opacity = bloqueado ? '1' : '0';
+        fecharConfig();
+    }
+    _aplicarBloqueio();
+
     function fazerLogin() {
         if (document.getElementById('senhaSistema').value === SENHA_MESTRE) {
             document.getElementById('login-overlay').style.opacity = '0';
@@ -217,20 +228,21 @@
 
     function fazerLogout() {
         goHome();
-        const overlay = document.getElementById('login-overlay');
-        overlay.style.display = 'flex';
-        setTimeout(() => { overlay.style.opacity = '1'; }, 10);
-        document.getElementById('sidebar').classList.add('locked');
+        _aplicarBloqueio();
     }
 
-    function abrirConfig() { document.getElementById('config-modal').style.display = 'flex'; }
+    function abrirConfig() {
+        if (document.getElementById('sidebar').classList.contains('locked')) return;
+        document.getElementById('config-modal').style.display = 'flex';
+    }
     function fecharConfig() { document.getElementById('config-modal').style.display = 'none'; }
 
     function salvarNovaSenha() {
         if (document.getElementById('senhaAtual').value === SENHA_MESTRE) {
             let nova = document.getElementById('senhaNova').value;
             SENHA_MESTRE = nova;
-            localStorage.setItem('senhaMaster', nova);
+            try { localStorage.setItem('senhaMaster', nova); }
+            catch (e) { SENHA_MESTRE = localStorage.getItem('senhaMaster') || ''; alert('Nao foi possivel gravar a senha: ' + e.message); return; }
 
             if (nova === "") {
                 alert("Senha removida com sucesso! Agora o acesso é direto.");
@@ -239,6 +251,7 @@
             }
 
             fecharConfig();
+            _aplicarBloqueio();
             document.getElementById('senhaAtual').value = '';
             document.getElementById('senhaNova').value = '';
         } else {
@@ -293,9 +306,11 @@
             const frame = document.getElementById('content-frame');
             if (frame && frame.style.display !== 'none' && frame.src && frame.src !== 'about:blank') {
                 await new Promise(resolve => {
-                    frame.addEventListener('load', () => resolve(), { once: true });
+                    let done = false;
+                    const finish = () => { if (!done) { done = true; resolve(); } };
+                    frame.addEventListener('load', finish, { once: true });
                     frame.src = 'about:blank';
-                    setTimeout(resolve, 1500);
+                    setTimeout(finish, 3000);
                 });
             }
             goHome();
@@ -333,6 +348,69 @@
         const horas = String(agora.getHours()).padStart(2, '0');
         const minutos = String(agora.getMinutes()).padStart(2, '0');
         return `${prefixo}_${ano}_${dia}-${mes}-${ano}_${horas}h${minutos}.json`;
+    }
+
+    // Codec reversivel para tipos comuns do structured clone. Backups antigos continuam aceitos.
+    const _MARCADOR = '__mytasks_idb_tipo_v1__';
+    function _base64(bytes) {
+        let texto = '';
+        for (let i = 0; i < bytes.length; i += 8192)
+            texto += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        return btoa(texto);
+    }
+    function _bytes(base64) {
+        const texto = atob(base64);
+        return Uint8Array.from(texto, c => c.charCodeAt(0));
+    }
+    async function _codificarIDB(valor, vistos = new WeakSet()) {
+        if (valor === undefined) return { [_MARCADOR]: 'Undefined' };
+        if (typeof valor === 'bigint') return { [_MARCADOR]: 'BigInt', valor: String(valor) };
+        if (typeof valor === 'number' && !Number.isFinite(valor)) return { [_MARCADOR]: 'Numero', valor: String(valor) };
+        if (valor === null || typeof valor !== 'object') return valor;
+        if (vistos.has(valor)) throw new Error('Referencia circular nao suportada no backup JSON');
+        vistos.add(valor);
+        try {
+            if (valor instanceof Date) return { [_MARCADOR]: 'Date', valor: valor.toISOString() };
+            if (valor instanceof Blob) return { [_MARCADOR]: 'Blob', mime: valor.type, valor: _base64(new Uint8Array(await valor.arrayBuffer())) };
+            if (valor instanceof ArrayBuffer) return { [_MARCADOR]: 'ArrayBuffer', valor: _base64(new Uint8Array(valor)) };
+            if (ArrayBuffer.isView(valor)) return { [_MARCADOR]: 'TypedArray', classe: valor.constructor.name, valor: _base64(new Uint8Array(valor.buffer, valor.byteOffset, valor.byteLength)) };
+            if (valor instanceof Map) return { [_MARCADOR]: 'Map', valor: await Promise.all([...valor].map(async ([k,v]) => [await _codificarIDB(k, vistos), await _codificarIDB(v, vistos)])) };
+            if (valor instanceof Set) return { [_MARCADOR]: 'Set', valor: await Promise.all([...valor].map(v => _codificarIDB(v, vistos))) };
+            if (Array.isArray(valor)) return await Promise.all(valor.map(v => _codificarIDB(v, vistos)));
+            if (Object.getPrototypeOf(valor) !== Object.prototype && Object.getPrototypeOf(valor) !== null) throw new Error('Tipo de objeto nao suportado');
+            if (Object.hasOwn(valor, _MARCADOR)) throw new Error('Colisao com marcador de serializacao');
+            const saida = {};
+            for (const [k,v] of Object.entries(valor)) saida[k] = await _codificarIDB(v, vistos);
+            return saida;
+        } finally { vistos.delete(valor); }
+    }
+    function _decodificarIDB(valor) {
+        if (valor === null || typeof valor !== 'object') return valor;
+        if (Array.isArray(valor)) return valor.map(_decodificarIDB);
+        const tipo = valor[_MARCADOR];
+        if (tipo) {
+            switch (tipo) {
+                case 'Undefined': return undefined;
+                case 'BigInt': return BigInt(valor.valor);
+                case 'Numero': return Number(valor.valor);
+                case 'Date': return new Date(valor.valor);
+                case 'Blob': return new Blob([_bytes(valor.valor)], { type: valor.mime || '' });
+                case 'ArrayBuffer': return _bytes(valor.valor).buffer;
+                case 'TypedArray': {
+                    const bytes = _bytes(valor.valor);
+                    if (valor.classe === 'DataView') return new DataView(bytes.buffer);
+                    const tipos = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array };
+                    if (!Object.hasOwn(tipos, valor.classe)) throw new Error('TypedArray desconhecido');
+                    return new tipos[valor.classe](bytes.buffer);
+                }
+                case 'Map': return new Map(valor.valor.map(([k,v]) => [_decodificarIDB(k), _decodificarIDB(v)]));
+                case 'Set': return new Set(valor.valor.map(_decodificarIDB));
+                default: throw new Error('Tipo de serializacao desconhecido: ' + tipo);
+            }
+        }
+        const saida = {};
+        for (const [k,v] of Object.entries(valor)) Object.defineProperty(saida, k, { value: _decodificarIDB(v), enumerable: true, writable: true, configurable: true });
+        return saida;
     }
 
     /* ═══════════════════════════════════════════════════════════════
@@ -412,20 +490,18 @@
             const reqVal = store.getAll();
             const reqKey = store.getAllKeys();
 
-            let values = null, keys = null;
-
-            function tentar() {
-                if (values === null || keys === null) return;
-                const records = [];
-                for (let i = 0; i < values.length; i++) {
-                    records.push({ key: keys[i], value: values[i] });
-                }
-                resolve({
-                    keyPath: store.keyPath,
-                    autoIncrement: !!store.autoIncrement,
-                    indexes: indexes,
-                    records: records
-                });
+            let values = null, keys = null, iniciou = false;
+            async function tentar() {
+                if (values === null || keys === null || iniciou) return;
+                iniciou = true;
+                try {
+                    const records = [];
+                    for (let i = 0; i < values.length; i++) {
+                        records.push({ key: await _codificarIDB(keys[i]), value: await _codificarIDB(values[i]) });
+                    }
+                    resolve({ keyPath: store.keyPath, autoIncrement: !!store.autoIncrement,
+                        indexes: indexes, records: records });
+                } catch (e) { reject(e); }
             }
 
             reqVal.onsuccess = () => { values = reqVal.result; tentar(); };
@@ -474,11 +550,19 @@
     }
 
     async function _recriarBancoIDB(nome, dadosBanco) {
-        await new Promise(resolve => {
+        if (!dadosBanco || !Number.isInteger(dadosBanco.version) || dadosBanco.version < 1 || !dadosBanco.stores || typeof dadosBanco.stores !== 'object')
+            throw new Error('Estrutura de banco invalida');
+        // Decodifica e valida todos os registros antes de excluir o banco existente.
+        const preparados = {};
+        for (const [storeName, def] of Object.entries(dadosBanco.stores)) {
+            if (!def || !Array.isArray(def.records) || !def.indexes || typeof def.indexes !== 'object') throw new Error('Store invalida: ' + storeName);
+            preparados[storeName] = def.records.map(rec => ({ key: _decodificarIDB(rec.key), value: _decodificarIDB(rec.value) }));
+        }
+        await new Promise((resolve, reject) => {
             const req = indexedDB.deleteDatabase(nome);
             req.onsuccess = () => resolve();
-            req.onerror = () => resolve();
-            req.onblocked = () => resolve();
+            req.onerror = () => reject(req.error || new Error('Falha ao excluir banco'));
+            req.onblocked = () => reject(new Error('Exclusao bloqueada por outra aba'));
         });
 
         const version = dadosBanco.version || 1;
@@ -628,6 +712,7 @@
             const input = document.createElement('input');
             input.type = 'file';
             input.accept = '.json,application/json';
+            input.oncancel = () => resolve(null);
             input.onchange = async (e) => {
                 const file = e.target.files[0];
                 if (!file) { resolve(null); return; }
@@ -776,7 +861,7 @@
         }
 
         let relatorio =
-            '✅ Restauração completa concluída!\n\n' +
+            'Resultado da restauração:\n\n' +
             '📦 localStorage: ' + lsGravadas + ' de ' + totalLS + ' chave(s) gravada(s)\n' +
             '🗄️ IndexedDB: ' + idbRelatorio.bancosOk + ' de ' + idbRelatorio.bancosTotal + ' banco(s) restaurado(s)\n' +
             '   (' + idbRelatorio.registrosTotal + ' registro(s))';
@@ -810,9 +895,12 @@
         if (window.indexedDB && typeof indexedDB.databases === 'function') {
             try {
                 bancosIDB = (await indexedDB.databases()).map(b => b.name).filter(Boolean);
-            } catch (e) { /* silencioso */ }
+            } catch (e) { alert('Reset interrompido: falha ao listar IndexedDB: ' + e.message); abrirConfig(); return; }
         }
 
+        if (!window.indexedDB || typeof indexedDB.databases !== 'function') {
+            alert('Reset interrompido: nao foi possivel verificar os bancos IndexedDB.'); abrirConfig(); return;
+        }
         if (!chaves.length && !bancosIDB.length) {
             alert('Nada a apagar: localStorage e IndexedDB já estão vazios.');
             abrirConfig();
